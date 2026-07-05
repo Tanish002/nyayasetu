@@ -1,0 +1,28 @@
+{
+  "source_id": "coi-arrest-rights",
+  "title": "Constitution of India — Fundamental Rights (Arrest & Liberty)",
+  "doc_type": "constitution",
+  "jurisdiction": "central",
+  "act_year": 1950,
+  "source_url": "https://www.indiacode.nic.in/handle/123456789/15240",
+  "sections": [
+    {
+      "ref": "Article 20",
+      "chapter": "Part III — Fundamental Rights",
+      "heading": "Protection in respect of conviction for offences",
+      "text": "(1) No person shall be convicted of any offence except for violation of a law in force at the time of the commission of the act charged as an offence, nor be subjected to a penalty greater than that which might have been inflicted under the law in force at the time of the commission of the offence. (2) No person shall be prosecuted and punished for the same offence more than once. (3) No person accused of any offence shall be compelled to be a witness against himself."
+    },
+    {
+      "ref": "Article 21",
+      "chapter": "Part III — Fundamental Rights",
+      "heading": "Protection of life and personal liberty",
+      "text": "No person shall be deprived of his life or personal liberty except according to procedure established by law."
+    },
+    {
+      "ref": "Article 22",
+      "chapter": "Part III — Fundamental Rights",
+      "heading": "Protection against arrest and detention in certain cases",
+      "text": "(1) No person who is arrested shall be detained in custody without being informed, as soon as may be, of the grounds for such arrest nor shall he be denied the right to consult, and to be defended by, a legal practitioner of his choice. (2) Every person who is arrested and detained in custody shall be produced before the nearest magistrate within a period of twenty-four hours of such arrest excluding the time necessary for the journey from the place of arrest to the court of the magistrate and no such person shall be detained in custody beyond the said period without the authority of a magistrate. (3) Nothing in clauses (1) and (2) shall apply— (a) to any person who for the time being is an enemy alien; or (b) to any person who is arrested or detained under any law providing for preventive detention."
+    }
+  ]
+}

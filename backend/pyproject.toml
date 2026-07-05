@@ -1,0 +1,38 @@
+[project]
+name = "legal-assistant-backend"
+version = "0.1.0"
+description = "Multi-Agent Legal Assistant for Indian Law — backend"
+requires-python = ">=3.12"
+dependencies = [
+    # web / api (added in a later slice, listed now so the env is stable)
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    # config
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    # database + vectors
+    "sqlalchemy>=2.0",
+    "psycopg[binary]>=3.2",
+    "pgvector>=0.3",
+    "alembic>=1.14",
+    # retrieval / embeddings (local, no API key for dev)
+    "fastembed>=0.4",
+    # agents (used in a later slice)
+    "pydantic-ai>=0.0.14",
+    # observability
+    "logfire>=2.0",
+    "groq>=1.5.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.7",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

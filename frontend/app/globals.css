@@ -1,0 +1,71 @@
+@import "tailwindcss";
+
+/* Enable class-based dark mode (toggle `.dark` on <html>) instead of the
+   default prefers-color-scheme only. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --background: #f7f7f8;
+  --surface: #ffffff;
+  --border: #e5e7eb;
+  --foreground: #1a1a1a;
+  --muted: #6b7280;
+  --accent: #4f46e5;
+}
+
+.dark {
+  --background: #0f1117;
+  --surface: #1a1d27;
+  --border: #2a2e3a;
+  --foreground: #e7e9ee;
+  --muted: #9aa1ad;
+  --accent: #818cf8;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-border: var(--border);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+html,
+body {
+  background: var(--background);
+  color: var(--foreground);
+}
+
+/* Thin, unobtrusive scrollbars. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+/* Blinking cursor for the streaming/typing indicator. */
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+.cursor-blink { animation: blink 1s step-end infinite; }
+
+/* Markdown prose defaults (kept minimal; Tailwind utilities do the rest). */
+.prose-chat p { margin: 0.5rem 0; line-height: 1.65; }
+.prose-chat p:first-child { margin-top: 0; }
+.prose-chat p:last-child { margin-bottom: 0; }
+.prose-chat ul { list-style: disc; padding-left: 1.25rem; margin: 0.5rem 0; }
+.prose-chat ol { list-style: decimal; padding-left: 1.25rem; margin: 0.5rem 0; }
+.prose-chat li { margin: 0.25rem 0; }
+.prose-chat h1, .prose-chat h2, .prose-chat h3 { font-weight: 600; margin: 0.75rem 0 0.4rem; }
+.prose-chat strong { font-weight: 600; }
+.prose-chat code {
+  background: var(--background);
+  padding: 0.1rem 0.3rem;
+  border-radius: 0.25rem;
+  font-size: 0.85em;
+  font-family: var(--font-geist-mono), monospace;
+}
+.prose-chat a { color: var(--accent); text-decoration: underline; }

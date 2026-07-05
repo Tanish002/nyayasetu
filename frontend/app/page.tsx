@@ -1,0 +1,200 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Scale } from "lucide-react";
+import {
+  getConversation,
+  listConversations,
+  streamChat,
+  type ConversationSummary,
+  type DraftedDocument,
+  type FinalAnswer,
+  type StoredMessage,
+} from "@/lib/api";
+import { newId, type UiMessage } from "@/lib/types";
+import Sidebar from "@/components/Sidebar";
+import ChatMessage from "@/components/ChatMessage";
+import Composer from "@/components/Composer";
+import AgentStatus from "@/components/AgentStatus";
+import ThemeToggle from "@/components/ThemeToggle";
+
+const EXAMPLES = [
+  "A traffic police officer stopped me. Can they take my bike keys?",
+  "What are my rights if I am arrested?",
+  "Explain Article 21 of the Constitution.",
+  "Draft an RTI to ask how much my city spent on road repairs.",
+];
+
+// Rebuild a UI message from a stored assistant message's meta payload.
+function fromStored(m: StoredMessage): UiMessage {
+  if (m.role === "user") return { id: String(m.id), role: "user", text: m.content };
+  const meta = (m.meta ?? {}) as Record<string, unknown>;
+  const intents = (meta.intents as string[]) ?? [];
+  if ("questions" in meta)
+    return {
+      id: String(m.id), role: "assistant", kind: "clarify", intents,
+      questions: meta.questions as string[], rationale: (meta.rationale as string) ?? "",
+    };
+  if ("answer" in meta || "document" in meta)
+    return {
+      id: String(m.id), role: "assistant", kind: "turn", intents,
+      summary: (meta.summary as string) ?? null,
+      answer: (meta.answer as FinalAnswer | null) ?? null,
+      document: (meta.document as DraftedDocument | null) ?? null,
+    };
+  return {
+    id: String(m.id), role: "assistant", kind: "message", intents,
+    text: (meta.text as string) ?? m.content,
+  };
+}
+
+export default function Home() {
+  const [messages, setMessages] = useState<UiMessage[]>([]);
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<string | null>(null);
+  const [conversationId, setConversationId] = useState<number | null>(null);
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const abortRef = useRef<AbortController | null>(null);
+  const bottomRef = useRef<HTMLDivElement>(null);
+
+  const refreshConversations = useCallback(() => {
+    listConversations().then(setConversations).catch(() => {});
+  }, []);
+
+  useEffect(refreshConversations, [refreshConversations]);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, status]);
+
+  function pushAssistant(msg: UiMessage) {
+    setMessages((m) => [...m, msg]);
+  }
+
+  async function selectConversation(id: number) {
+    if (busy) return;
+    const detail = await getConversation(id);
+    setConversationId(id);
+    setMessages(detail.messages.map(fromStored));
+  }
+
+  function newChat() {
+    if (busy) return;
+    abortRef.current?.abort();
+    setConversationId(null);
+    setMessages([]);
+    setStatus(null);
+  }
+
+  async function send(text?: string) {
+    const content = (text ?? input).trim();
+    if (!content || busy) return;
+
+    setMessages((m) => [...m, { id: newId(), role: "user", text: content }]);
+    setInput("");
+    setBusy(true);
+    setStatus("analyzing");
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      for await (const evt of streamChat(content, conversationId, controller.signal)) {
+        if (evt.type === "conversation") setConversationId(evt.conversation_id);
+        else if (evt.type === "status") setStatus(evt.stage);
+        else if (evt.type === "clarify")
+          pushAssistant({ id: newId(), role: "assistant", kind: "clarify", intents: evt.intents, questions: evt.questions, rationale: evt.rationale });
+        else if (evt.type === "turn")
+          pushAssistant({ id: newId(), role: "assistant", kind: "turn", intents: evt.intents, summary: evt.summary, answer: evt.answer, document: evt.document });
+        else if (evt.type === "message")
+          pushAssistant({ id: newId(), role: "assistant", kind: "message", intents: evt.intents, text: evt.text });
+        else if (evt.type === "error")
+          pushAssistant({ id: newId(), role: "assistant", kind: "error", detail: evt.detail });
+      }
+    } catch (err) {
+      if ((err as Error).name !== "AbortError")
+        pushAssistant({ id: newId(), role: "assistant", kind: "error", detail: "Something went wrong reaching the assistant. Is the backend running?" });
+    } finally {
+      setBusy(false);
+      setStatus(null);
+      refreshConversations();
+    }
+  }
+
+  const empty = messages.length === 0;
+
+  return (
+    <div className="flex h-screen">
+      <Sidebar
+        conversations={conversations}
+        activeId={conversationId}
+        onNew={newChat}
+        onSelect={selectConversation}
+      />
+
+      <main className="flex min-w-0 flex-1 flex-col">
+        <header className="flex items-center justify-between border-b border-border px-4 py-3">
+          <div className="flex items-center gap-2 text-sm font-medium md:hidden">
+            <Scale size={18} className="text-accent" /> NyayaSetu
+          </div>
+          <div className="hidden text-sm text-muted md:block">
+            AI Legal Assistant for Indian Law
+          </div>
+          <ThemeToggle />
+        </header>
+
+        <div className="flex-1 overflow-y-auto">
+          {empty ? (
+            <div className="mx-auto flex h-full max-w-2xl flex-col items-center justify-center px-4 text-center">
+              <div className="mb-4 flex size-14 items-center justify-center rounded-2xl bg-accent/10 text-accent">
+                <Scale size={28} />
+              </div>
+              <h1 className="text-2xl font-semibold">How can I help with Indian law?</h1>
+              <p className="mt-2 text-sm text-muted">
+                I explain rights, research laws, outline procedures, and draft documents — grounded
+                in bare acts with citations. Educational information, not legal advice.
+              </p>
+              <div className="mt-6 grid w-full gap-2 sm:grid-cols-2">
+                {EXAMPLES.map((ex) => (
+                  <button
+                    key={ex}
+                    onClick={() => send(ex)}
+                    className="rounded-xl border border-border bg-surface px-4 py-3 text-left text-sm hover:border-accent"
+                  >
+                    {ex}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="mx-auto max-w-3xl space-y-6 px-4 py-6">
+              {messages.map((m) => (
+                <ChatMessage key={m.id} message={m} onPickQuestion={(q) => setInput(q)} />
+              ))}
+              {status && (
+                <div className="flex gap-3">
+                  <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-accent/10 text-accent">
+                    <Scale size={17} />
+                  </div>
+                  <div className="rounded-2xl rounded-tl-sm border border-border bg-surface px-4 py-3">
+                    <AgentStatus stage={status} />
+                  </div>
+                </div>
+              )}
+              <div ref={bottomRef} />
+            </div>
+          )}
+        </div>
+
+        <Composer
+          value={input}
+          onChange={setInput}
+          onSend={() => send()}
+          onStop={() => abortRef.current?.abort()}
+          busy={busy}
+        />
+      </main>
+    </div>
+  );
+}

@@ -1,0 +1,22 @@
+# Secrets — never commit real credentials
+.env
+.env.local
+.env.*.local
+
+# Python / backend
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.fastembed_cache/
+
+# Node / frontend
+node_modules/
+.next/
+out/
+next-env.d.ts
+
+# OS / editor
+.DS_Store
+*.log
