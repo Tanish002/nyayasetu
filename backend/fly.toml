@@ -1,0 +1,35 @@
+# Fly.io deployment config for the backend.
+# IMPORTANT: `app` must be globally unique — if this name is taken, change it
+# (or run `fly launch` and let it pick one). `primary_region` is set to iad
+# (Ashburn, US-East) to sit close to Neon's us-east-1 database and keep DB
+# round-trips fast.
+
+app = "nyayasetu-backend"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8000"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  # Scale to zero when idle so a rarely-hit demo costs ~nothing; wakes on request.
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "30s"
+    method = "GET"
+    path = "/health"
+
+# 1GB comfortably fits the local embedding + reranker models.
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 1
+  memory = "1gb"
