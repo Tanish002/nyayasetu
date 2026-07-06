@@ -25,6 +25,18 @@ async def lifespan(app: FastAPI):
     with engine.begin() as conn:
         conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
     Base.metadata.create_all(engine)
+
+    # Warm the local embedding + reranker models at startup so the FIRST user
+    # query is fast, instead of paying the one-time model-load cost on that request.
+    try:
+        from app.retrieval.embedder import get_embedder
+        from app.retrieval.reranker import get_reranker
+
+        get_embedder().embed_query("warmup")
+        get_reranker()
+    except Exception:  # noqa: BLE001 — warmup is best-effort, never block startup
+        pass
+
     yield
 
 
