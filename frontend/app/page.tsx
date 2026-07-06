@@ -99,22 +99,31 @@ export default function Home() {
     const controller = new AbortController();
     abortRef.current = controller;
 
+    let gotResult = false;
     try {
       for await (const evt of streamChat(content, conversationId, controller.signal)) {
         if (evt.type === "conversation") setConversationId(evt.conversation_id);
         else if (evt.type === "status") setStatus(evt.stage);
-        else if (evt.type === "clarify")
+        else if (evt.type === "clarify") {
           pushAssistant({ id: newId(), role: "assistant", kind: "clarify", intents: evt.intents, questions: evt.questions, rationale: evt.rationale });
-        else if (evt.type === "turn")
+          gotResult = true;
+        } else if (evt.type === "turn") {
           pushAssistant({ id: newId(), role: "assistant", kind: "turn", intents: evt.intents, summary: evt.summary, answer: evt.answer, document: evt.document });
-        else if (evt.type === "message")
+          gotResult = true;
+        } else if (evt.type === "message") {
           pushAssistant({ id: newId(), role: "assistant", kind: "message", intents: evt.intents, text: evt.text });
-        else if (evt.type === "error")
+          gotResult = true;
+        } else if (evt.type === "error") {
           pushAssistant({ id: newId(), role: "assistant", kind: "error", detail: evt.detail });
+          gotResult = true;
+        }
       }
+      // Stream ended without any result (e.g. an unexpected empty response).
+      if (!gotResult)
+        pushAssistant({ id: newId(), role: "assistant", kind: "error", detail: "No response received — the server may have been waking up. Please try again." });
     } catch (err) {
       if ((err as Error).name !== "AbortError")
-        pushAssistant({ id: newId(), role: "assistant", kind: "error", detail: "Something went wrong reaching the assistant. Is the backend running?" });
+        pushAssistant({ id: newId(), role: "assistant", kind: "error", detail: (err as Error).message || "Couldn't reach the assistant. Please try again." });
     } finally {
       setBusy(false);
       setStatus(null);

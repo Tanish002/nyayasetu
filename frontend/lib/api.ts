@@ -107,8 +107,17 @@ export async function* streamChat(
     signal,
   });
 
-  if (!res.ok || !res.body) {
-    throw new Error(`chat request failed (${res.status})`);
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(`Backend error ${res.status}. ${body.slice(0, 140)}`.trim());
+  }
+  // During a cold start / restart the backend (or its host) can return an HTML
+  // "starting" page instead of an event stream — surface that clearly.
+  const contentType = res.headers.get("content-type") ?? "";
+  if (!res.body || !contentType.includes("text/event-stream")) {
+    throw new Error(
+      "The server isn't ready yet — it may be waking up from sleep. Please try again in a few seconds.",
+    );
   }
 
   const reader = res.body.getReader();
