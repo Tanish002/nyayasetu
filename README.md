@@ -6,6 +6,12 @@
 > drafts documents — always citing the underlying bare-act provisions, and
 > refusing to answer when the law isn't in its sources.
 
+**🔗 Live demo:** [nyayasetu-beige.vercel.app](https://nyayasetu-beige.vercel.app)
+&nbsp;·&nbsp; API: [Hugging Face Space](https://huggingface.co/spaces/Tanish002/nyayasetu-backend)
+
+> ℹ️ The backend runs on a free Hugging Face Space that **sleeps after ~48h idle** —
+> the first request may take a few seconds to wake it, then it's responsive.
+
 **This is not an AI lawyer.** Every response is educational information, not legal
 advice, and carries a disclaimer. The whole point of the architecture is to make
 the model *grounded and honest*: it cites real provisions and says "I don't know"
