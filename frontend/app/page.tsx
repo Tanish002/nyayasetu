@@ -72,6 +72,23 @@ export default function Home() {
     setMessages((m) => [...m, msg]);
   }
 
+  // If the live stream failed but the backend may have completed the turn,
+  // reload from the server and show the persisted reply (so a stream hiccup
+  // during cold-start doesn't lose an answer that actually exists).
+  async function recoverFromServer(id: number): Promise<boolean> {
+    try {
+      const detail = await getConversation(id);
+      const msgs = detail.messages.map(fromStored);
+      if (msgs.length && msgs[msgs.length - 1].role === "assistant") {
+        setMessages(msgs);
+        return true;
+      }
+    } catch {
+      /* fall through to showing an error */
+    }
+    return false;
+  }
+
   async function selectConversation(id: number) {
     if (busy) return;
     const detail = await getConversation(id);
@@ -100,10 +117,13 @@ export default function Home() {
     abortRef.current = controller;
 
     let gotResult = false;
+    let cid: number | null = conversationId;
     try {
       for await (const evt of streamChat(content, conversationId, controller.signal)) {
-        if (evt.type === "conversation") setConversationId(evt.conversation_id);
-        else if (evt.type === "status") setStatus(evt.stage);
+        if (evt.type === "conversation") {
+          cid = evt.conversation_id;
+          setConversationId(cid);
+        } else if (evt.type === "status") setStatus(evt.stage);
         else if (evt.type === "clarify") {
           pushAssistant({ id: newId(), role: "assistant", kind: "clarify", intents: evt.intents, questions: evt.questions, rationale: evt.rationale });
           gotResult = true;
@@ -118,12 +138,15 @@ export default function Home() {
           gotResult = true;
         }
       }
-      // Stream ended without any result (e.g. an unexpected empty response).
-      if (!gotResult)
+      // Stream ended without a result: maybe the backend still completed it.
+      if (!gotResult && !(cid !== null && (await recoverFromServer(cid))))
         pushAssistant({ id: newId(), role: "assistant", kind: "error", detail: "No response received — the server may have been waking up. Please try again." });
     } catch (err) {
-      if ((err as Error).name !== "AbortError")
+      if ((err as Error).name === "AbortError") {
+        // user stopped — nothing to show
+      } else if (!(cid !== null && (await recoverFromServer(cid)))) {
         pushAssistant({ id: newId(), role: "assistant", kind: "error", detail: (err as Error).message || "Couldn't reach the assistant. Please try again." });
+      }
     } finally {
       setBusy(false);
       setStatus(null);
