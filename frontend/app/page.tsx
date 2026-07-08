@@ -73,16 +73,24 @@ export default function Home() {
     );
   }
 
+  // The live stream can drop mid-turn (a silent gap during retrieval / model
+  // warm-up lets a proxy cut it), while the backend keeps working and persists the
+  // answer. So poll the server a few times; as soon as the assistant reply lands,
+  // show it — no need to switch chats.
   async function recoverFromServer(id: number): Promise<boolean> {
-    try {
-      const detail = await getConversation(id);
-      const msgs = detail.messages.map(fromStored);
-      if (msgs.length && msgs[msgs.length - 1].role === "assistant") {
-        setMessages(msgs);
-        return true;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      try {
+        const detail = await getConversation(id);
+        const msgs = detail.messages.map(fromStored);
+        if (msgs.length && msgs[msgs.length - 1].role === "assistant") {
+          setMessages(msgs);
+          return true;
+        }
+      } catch {
+        /* ignore and retry */
       }
-    } catch {
-      /* fall through */
+      setStatus("reconnecting");
+      await new Promise((r) => setTimeout(r, 2000));
     }
     return false;
   }

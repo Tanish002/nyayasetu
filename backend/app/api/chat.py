@@ -39,4 +39,6 @@ async def chat(req: ChatRequest, client_id: ClientId = "anon"):
         except Exception as exc:  # noqa: BLE001 — surface as a client-visible error
             yield {"event": "error", "data": json.dumps({"detail": f"{type(exc).__name__}: {exc}"})}
 
-    return EventSourceResponse(event_stream())
+    # ping every 3s so the connection never goes silent during gaps (retrieval +
+    # the model's time-to-first-token), which otherwise let proxies drop the stream.
+    return EventSourceResponse(event_stream(), ping=3)

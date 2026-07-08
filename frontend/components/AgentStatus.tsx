@@ -4,6 +4,7 @@ const LABELS: Record<string, string> = {
   analyzing: "Understanding your question",
   "searching legal sources": "Searching legal sources",
   "drafting your document": "Drafting your document",
+  reconnecting: "Reconnecting to finish your answer",
 };
 
 /** Transient progress indicator shown while a turn streams. */
