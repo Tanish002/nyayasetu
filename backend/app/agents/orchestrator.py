@@ -15,6 +15,7 @@ agent and multi-agent fan-out arrive in later steps.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from functools import lru_cache
 
 from pydantic_ai import Agent
@@ -100,6 +101,82 @@ def classify(
     return run_agent_sync(_classifier(), prompt).output
 
 
+async def classify_async(
+    question: str, known_facts: dict[str, str], history: str = ""
+) -> OrchestratorPlan:
+    prompt = build_classifier_prompt(question, known_facts, history)
+    result = await _classifier().run(prompt)
+    return result.output
+
+
+@dataclass
+class TurnDecision:
+    """Outcome of the routing gate, WITHOUT executing the QA/drafting agents — so a
+    streaming caller can run them itself and stream the results."""
+
+    kind: str  # "clarify" | "message" | "execute"
+    intents: list[Intent]
+    questions: list[str] = field(default_factory=list)
+    rationale: str = ""
+    message: str = ""
+    do_qa: bool = False
+    do_draft: bool = False
+    draft_doc_type: object | None = None
+    draft_fields: dict[str, str] = field(default_factory=dict)
+    jurisdictions: list[str] = field(default_factory=lambda: ["central"])
+    enriched: str = ""
+
+
+def decide(
+    session: Session,
+    question: str,
+    plan: OrchestratorPlan,
+    known_facts: dict[str, str],
+    history: str = "",
+    ask_situational: bool = True,
+) -> TurnDecision:
+    """Gate logic shared by the sync `route` and the streaming chat service."""
+    intents = set(plan.intents)
+    do_qa = bool(intents & QA_INTENTS)
+    do_draft = Intent.DRAFTING in intents
+
+    if not do_qa and not do_draft:
+        return TurnDecision(kind="message", intents=plan.intents, message=_SMALLTALK_MSG)
+
+    state = plan.jurisdiction_state or known_facts.get("state")
+    facts = dict(known_facts)
+    if state:
+        facts.setdefault("state", state)
+    enriched = _enrich_question(question, facts, history)
+
+    questions: list[str] = []
+    draft_doc_type = None
+    draft_fields: dict[str, str] = {}
+
+    if do_draft:
+        draft_doc_type, draft_fields, draft_questions = draft_preflight(enriched, facts)
+        questions.extend(draft_questions)
+    else:
+        if ask_situational:
+            questions.extend(plan.clarifying_questions)
+        if do_qa and plan.jurisdiction_sensitive and not state and not any(
+            "state" in q.lower() for q in questions
+        ):
+            questions.insert(0, "Which State or Union Territory are you in?")
+
+    if questions:
+        return TurnDecision(
+            kind="clarify", intents=plan.intents,
+            questions=_dedupe(questions), rationale=plan.rationale,
+        )
+
+    return TurnDecision(
+        kind="execute", intents=plan.intents, do_qa=do_qa, do_draft=do_draft,
+        draft_doc_type=draft_doc_type, draft_fields=draft_fields,
+        jurisdictions=_jurisdictions(state), enriched=enriched,
+    )
+
+
 def _dedupe(questions: list[str]) -> list[str]:
     seen, out = set(), []
     for q in questions:
@@ -129,59 +206,23 @@ def route(
     Pure of LLM classification (that already happened in `classify`), so callers
     can persist extracted state before delegating without a second classify call.
     """
-    intents = set(plan.intents)
-    do_qa = bool(intents & QA_INTENTS)
-    do_draft = Intent.DRAFTING in intents
+    d = decide(session, question, plan, known_facts, history, ask_situational)
 
-    # Nothing actionable -> small talk.
-    if not do_qa and not do_draft:
-        return MessageResponse(intents=plan.intents, text=_SMALLTALK_MSG)
-
-    state = plan.jurisdiction_state or known_facts.get("state")
-    facts = dict(known_facts)
-    if state:
-        facts.setdefault("state", state)
-    enriched = _enrich_question(question, facts, history)
-
-    # --- Collect clarifying questions from every agent BEFORE running any. ---
-    questions: list[str] = []
-    draft_doc_type = None
-    draft_fields: dict[str, str] = {}
-
-    if do_draft:
-        # Drafting's required fields are deterministic and self-terminating — they
-        # cover the facts we need, so we don't also ask the classifier's open-ended
-        # follow-ups here (that caused an unbounded clarifying loop).
-        draft_doc_type, draft_fields, draft_questions = draft_preflight(enriched, facts)
-        questions.extend(draft_questions)
-    else:
-        if ask_situational:
-            questions.extend(plan.clarifying_questions)
-        if do_qa and plan.jurisdiction_sensitive and not state and not any(
-            "state" in q.lower() for q in questions
-        ):
-            questions.insert(0, "Which State or Union Territory are you in?")
-
-    if questions:
+    if d.kind == "message":
+        return MessageResponse(intents=d.intents, text=d.message)
+    if d.kind == "clarify":
         return ClarifyingQuestions(
-            intents=plan.intents, questions=_dedupe(questions), rationale=plan.rationale
+            intents=d.intents, questions=d.questions, rationale=d.rationale
         )
 
-    # --- All gates passed: run the agents. ---
-    answer = None
-    if do_qa:
-        answer = answer_legal_question(
-            session, enriched, jurisdictions=_jurisdictions(state)
-        )
-
-    document = None
-    if do_draft and draft_doc_type is not None:
-        document = draft_generate(draft_doc_type, draft_fields)
-
-    summary = _synthesize(answer, document) if (answer and document) else None
-    return AssistantTurn(
-        intents=plan.intents, summary=summary, answer=answer, document=document
+    answer = answer_legal_question(session, d.enriched, jurisdictions=d.jurisdictions) if d.do_qa else None
+    document = (
+        draft_generate(d.draft_doc_type, d.draft_fields)  # type: ignore[arg-type]
+        if d.do_draft and d.draft_doc_type is not None
+        else None
     )
+    summary = _synthesize(answer, document) if (answer and document) else None
+    return AssistantTurn(intents=d.intents, summary=summary, answer=answer, document=document)
 
 
 def handle_turn(

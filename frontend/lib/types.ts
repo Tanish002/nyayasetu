@@ -1,16 +1,20 @@
-import type { FinalAnswer, DraftedDocument } from "./api";
+import type { Citation, DraftedDocument } from "./api";
 
-// UI-side message model. Assistant messages carry a `kind` mirroring the
-// backend result types so <ChatMessage> can render the right component.
+// UI-side message model. The `answer` kind holds a streamed prose answer (text
+// grows as deltas arrive), plus citations/grounded/disclaimer that land at the
+// end, and an optional drafted document.
 export type UiMessage =
   | { id: string; role: "user"; text: string }
   | {
       id: string;
       role: "assistant";
-      kind: "turn";
+      kind: "answer";
       intents: string[];
-      summary: string | null;
-      answer: FinalAnswer | null;
+      text: string;
+      streaming: boolean;
+      citations: Citation[];
+      grounded: boolean | null;
+      disclaimer: string;
       document: DraftedDocument | null;
     }
   | { id: string; role: "assistant"; kind: "clarify"; intents: string[]; questions: string[]; rationale: string }

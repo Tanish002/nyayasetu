@@ -1,7 +1,6 @@
 import { Scale, TriangleAlert } from "lucide-react";
 import type { UiMessage } from "@/lib/types";
-import AnswerView from "./AnswerView";
-import DocumentCard from "./DocumentCard";
+import StreamedAnswer from "./StreamedAnswer";
 import ClarifyCard from "./ClarifyCard";
 
 const INTENT_LABELS: Record<string, string> = {
@@ -53,15 +52,17 @@ export default function ChatMessage({
         <Scale size={17} />
       </div>
       <div className="min-w-0 flex-1 rounded-2xl rounded-tl-sm border border-border bg-surface px-4 py-3">
-        {message.kind === "turn" && (
+        {message.kind === "answer" && (
           <>
             <IntentChips intents={message.intents} />
-            {message.summary && (
-              <p className="mb-3 text-[15px] leading-relaxed text-muted">{message.summary}</p>
-            )}
-            {message.answer && <AnswerView answer={message.answer} />}
-            {message.answer && message.document && <div className="h-4" />}
-            {message.document && <DocumentCard doc={message.document} />}
+            <StreamedAnswer
+              text={message.text}
+              streaming={message.streaming}
+              citations={message.citations}
+              grounded={message.grounded}
+              disclaimer={message.disclaimer}
+              document={message.document}
+            />
           </>
         )}
 

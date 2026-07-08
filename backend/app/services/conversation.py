@@ -15,20 +15,35 @@ from app.db.models import Conversation, Message
 _HISTORY_TURNS = 8  # how many recent messages to feed back to the orchestrator
 
 
-def create_conversation(session: Session, title: str = "New conversation") -> Conversation:
-    convo = Conversation(title=title)
+def create_conversation(
+    session: Session, user_id: str, title: str = "New conversation"
+) -> Conversation:
+    convo = Conversation(user_id=user_id, title=title)
     session.add(convo)
     session.commit()
     session.refresh(convo)
     return convo
 
 
-def get_conversation(session: Session, conversation_id: int) -> Conversation | None:
-    return session.get(Conversation, conversation_id)
+def get_conversation(
+    session: Session, conversation_id: int, user_id: str | None = None
+) -> Conversation | None:
+    """Fetch a conversation, enforcing ownership when `user_id` is given so one
+    visitor can't read another's chats (anonymous per-browser isolation)."""
+    convo = session.get(Conversation, conversation_id)
+    if convo is None:
+        return None
+    if user_id is not None and convo.user_id != user_id:
+        return None
+    return convo
 
 
-def list_conversations(session: Session) -> list[Conversation]:
-    stmt = select(Conversation).order_by(Conversation.updated_at.desc())
+def list_conversations(session: Session, user_id: str) -> list[Conversation]:
+    stmt = (
+        select(Conversation)
+        .where(Conversation.user_id == user_id)
+        .order_by(Conversation.updated_at.desc())
+    )
     return list(session.scalars(stmt))
 
 

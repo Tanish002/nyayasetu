@@ -6,9 +6,9 @@ import {
   getConversation,
   listConversations,
   streamChat,
+  type Citation,
   type ConversationSummary,
   type DraftedDocument,
-  type FinalAnswer,
   type StoredMessage,
 } from "@/lib/api";
 import { newId, type UiMessage } from "@/lib/types";
@@ -25,26 +25,26 @@ const EXAMPLES = [
   "Draft an RTI to ask how much my city spent on road repairs.",
 ];
 
-// Rebuild a UI message from a stored assistant message's meta payload.
+// Rebuild a UI message from a stored message's meta payload.
 function fromStored(m: StoredMessage): UiMessage {
   if (m.role === "user") return { id: String(m.id), role: "user", text: m.content };
   const meta = (m.meta ?? {}) as Record<string, unknown>;
   const intents = (meta.intents as string[]) ?? [];
-  if ("questions" in meta)
+  const kind = meta.kind as string | undefined;
+  if (kind === "clarify")
     return {
       id: String(m.id), role: "assistant", kind: "clarify", intents,
-      questions: meta.questions as string[], rationale: (meta.rationale as string) ?? "",
+      questions: (meta.questions as string[]) ?? [], rationale: (meta.rationale as string) ?? "",
     };
-  if ("answer" in meta || "document" in meta)
-    return {
-      id: String(m.id), role: "assistant", kind: "turn", intents,
-      summary: (meta.summary as string) ?? null,
-      answer: (meta.answer as FinalAnswer | null) ?? null,
-      document: (meta.document as DraftedDocument | null) ?? null,
-    };
+  if (kind === "message")
+    return { id: String(m.id), role: "assistant", kind: "message", intents, text: (meta.text as string) ?? m.content };
   return {
-    id: String(m.id), role: "assistant", kind: "message", intents,
-    text: (meta.text as string) ?? m.content,
+    id: String(m.id), role: "assistant", kind: "answer", intents,
+    text: (meta.text as string) ?? m.content, streaming: false,
+    citations: (meta.citations as Citation[]) ?? [],
+    grounded: (meta.grounded as boolean | null) ?? null,
+    disclaimer: (meta.disclaimer as string) ?? "",
+    document: (meta.document as DraftedDocument | null) ?? null,
   };
 }
 
@@ -63,18 +63,16 @@ export default function Home() {
   }, []);
 
   useEffect(refreshConversations, [refreshConversations]);
-
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, status]);
 
-  function pushAssistant(msg: UiMessage) {
-    setMessages((m) => [...m, msg]);
+  function patchAnswer(id: string, patch: (m: Extract<UiMessage, { kind: "answer" }>) => Extract<UiMessage, { kind: "answer" }>) {
+    setMessages((prev) =>
+      prev.map((m) => (m.id === id && m.role === "assistant" && m.kind === "answer" ? patch(m) : m)),
+    );
   }
 
-  // If the live stream failed but the backend may have completed the turn,
-  // reload from the server and show the persisted reply (so a stream hiccup
-  // during cold-start doesn't lose an answer that actually exists).
   async function recoverFromServer(id: number): Promise<boolean> {
     try {
       const detail = await getConversation(id);
@@ -84,7 +82,7 @@ export default function Home() {
         return true;
       }
     } catch {
-      /* fall through to showing an error */
+      /* fall through */
     }
     return false;
   }
@@ -118,6 +116,20 @@ export default function Home() {
 
     let gotResult = false;
     let cid: number | null = conversationId;
+    let answerId: string | null = null;
+
+    const ensureAnswer = (streaming: boolean): string => {
+      if (answerId) return answerId;
+      const id = newId();
+      answerId = id;
+      setStatus(null);
+      setMessages((m) => [
+        ...m,
+        { id, role: "assistant", kind: "answer", intents: [], text: "", streaming, citations: [], grounded: null, disclaimer: "", document: null },
+      ]);
+      return id;
+    };
+
     try {
       for await (const evt of streamChat(content, conversationId, controller.signal)) {
         if (evt.type === "conversation") {
@@ -125,27 +137,35 @@ export default function Home() {
           setConversationId(cid);
         } else if (evt.type === "status") setStatus(evt.stage);
         else if (evt.type === "clarify") {
-          pushAssistant({ id: newId(), role: "assistant", kind: "clarify", intents: evt.intents, questions: evt.questions, rationale: evt.rationale });
-          gotResult = true;
-        } else if (evt.type === "turn") {
-          pushAssistant({ id: newId(), role: "assistant", kind: "turn", intents: evt.intents, summary: evt.summary, answer: evt.answer, document: evt.document });
+          setMessages((m) => [...m, { id: newId(), role: "assistant", kind: "clarify", intents: evt.intents, questions: evt.questions, rationale: evt.rationale }]);
           gotResult = true;
         } else if (evt.type === "message") {
-          pushAssistant({ id: newId(), role: "assistant", kind: "message", intents: evt.intents, text: evt.text });
+          setMessages((m) => [...m, { id: newId(), role: "assistant", kind: "message", intents: evt.intents, text: evt.text }]);
+          gotResult = true;
+        } else if (evt.type === "delta") {
+          const id = ensureAnswer(true);
+          patchAnswer(id, (m) => ({ ...m, text: m.text + evt.text }));
+          gotResult = true;
+        } else if (evt.type === "answer_meta") {
+          const id = ensureAnswer(false);
+          patchAnswer(id, (m) => ({ ...m, streaming: false, intents: evt.intents, citations: evt.citations, grounded: evt.grounded, disclaimer: evt.disclaimer }));
+          gotResult = true;
+        } else if (evt.type === "document") {
+          const id = ensureAnswer(false);
+          patchAnswer(id, (m) => ({ ...m, streaming: false, document: { doc_type: evt.doc_type, title: evt.title, body: evt.body, disclaimer: evt.disclaimer } }));
           gotResult = true;
         } else if (evt.type === "error") {
-          pushAssistant({ id: newId(), role: "assistant", kind: "error", detail: evt.detail });
+          setMessages((m) => [...m, { id: newId(), role: "assistant", kind: "error", detail: evt.detail }]);
           gotResult = true;
         }
       }
-      // Stream ended without a result: maybe the backend still completed it.
       if (!gotResult && !(cid !== null && (await recoverFromServer(cid))))
-        pushAssistant({ id: newId(), role: "assistant", kind: "error", detail: "No response received — the server may have been waking up. Please try again." });
+        setMessages((m) => [...m, { id: newId(), role: "assistant", kind: "error", detail: "No response received — the server may have been waking up. Please try again." }]);
     } catch (err) {
       if ((err as Error).name === "AbortError") {
-        // user stopped — nothing to show
+        // user stopped
       } else if (!(cid !== null && (await recoverFromServer(cid)))) {
-        pushAssistant({ id: newId(), role: "assistant", kind: "error", detail: (err as Error).message || "Couldn't reach the assistant. Please try again." });
+        setMessages((m) => [...m, { id: newId(), role: "assistant", kind: "error", detail: (err as Error).message || "Couldn't reach the assistant. Please try again." }]);
       }
     } finally {
       setBusy(false);
@@ -158,21 +178,14 @@ export default function Home() {
 
   return (
     <div className="flex h-screen">
-      <Sidebar
-        conversations={conversations}
-        activeId={conversationId}
-        onNew={newChat}
-        onSelect={selectConversation}
-      />
+      <Sidebar conversations={conversations} activeId={conversationId} onNew={newChat} onSelect={selectConversation} />
 
       <main className="flex min-w-0 flex-1 flex-col">
         <header className="flex items-center justify-between border-b border-border px-4 py-3">
           <div className="flex items-center gap-2 text-sm font-medium md:hidden">
             <Scale size={18} className="text-accent" /> NyayaSetu
           </div>
-          <div className="hidden text-sm text-muted md:block">
-            AI Legal Assistant for Indian Law
-          </div>
+          <div className="hidden text-sm text-muted md:block">AI Legal Assistant for Indian Law</div>
           <ThemeToggle />
         </header>
 
@@ -184,16 +197,12 @@ export default function Home() {
               </div>
               <h1 className="text-2xl font-semibold">How can I help with Indian law?</h1>
               <p className="mt-2 text-sm text-muted">
-                I explain rights, research laws, outline procedures, and draft documents — grounded
-                in bare acts with citations. Educational information, not legal advice.
+                I explain rights, research laws, outline procedures, and draft documents — grounded in bare acts with
+                citations. Educational information, not legal advice.
               </p>
               <div className="mt-6 grid w-full gap-2 sm:grid-cols-2">
                 {EXAMPLES.map((ex) => (
-                  <button
-                    key={ex}
-                    onClick={() => send(ex)}
-                    className="rounded-xl border border-border bg-surface px-4 py-3 text-left text-sm hover:border-accent"
-                  >
+                  <button key={ex} onClick={() => send(ex)} className="rounded-xl border border-border bg-surface px-4 py-3 text-left text-sm hover:border-accent">
                     {ex}
                   </button>
                 ))}
@@ -219,13 +228,7 @@ export default function Home() {
           )}
         </div>
 
-        <Composer
-          value={input}
-          onChange={setInput}
-          onSend={() => send()}
-          onStop={() => abortRef.current?.abort()}
-          busy={busy}
-        />
+        <Composer value={input} onChange={setInput} onSend={() => send()} onStop={() => abortRef.current?.abort()} busy={busy} />
       </main>
     </div>
   );
