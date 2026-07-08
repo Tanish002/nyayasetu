@@ -78,7 +78,10 @@ export default function Home() {
   // answer. So poll the server a few times; as soon as the assistant reply lands,
   // show it — no need to switch chats.
   async function recoverFromServer(id: number): Promise<boolean> {
-    for (let attempt = 0; attempt < 8; attempt++) {
+    // Poll long enough to cover even a slow drafting turn (~40s).
+    for (let attempt = 0; attempt < 20; attempt++) {
+      setStatus("reconnecting");
+      await new Promise((r) => setTimeout(r, 2000));
       try {
         const detail = await getConversation(id);
         const msgs = detail.messages.map(fromStored);
@@ -89,8 +92,6 @@ export default function Home() {
       } catch {
         /* ignore and retry */
       }
-      setStatus("reconnecting");
-      await new Promise((r) => setTimeout(r, 2000));
     }
     return false;
   }
