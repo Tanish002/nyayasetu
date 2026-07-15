@@ -1,84 +1,81 @@
-# Open bug: browser SSE stream drops mid-turn (backend completes fine)
-
-Hand-off context for solving the streaming issue in a fresh session.
+# Resolved: browser SSE stream showed no answer (backend was fine all along)
 
 ## TL;DR
-The chat endpoint streams Server-Sent Events. **In a real browser**, the stream
-delivers only the first ~2 events (`conversation`, `status`) and then stops; the
-answer never renders live. The **backend completes the turn and persists the
-answer** (it shows up if you reload the conversation). Via `curl`/`urllib` the
-**full** stream (all `delta` chunks, `answer_meta`, `done`) arrives reliably.
-So the failure is browser/edge-specific — NOT the backend logic.
+The chat endpoint streams Server-Sent Events. In the browser, `frontend/lib/api.ts`
+never rendered any `delta`/`answer_meta` events — the UI got stuck on "analyzing"
+and eventually showed "No response received." The backend was never at fault: it
+delivered the complete response on every request. The bug was a **parser
+mismatch**: sse-starlette writes SSE frames with `\r\n` (CRLF) line endings, but
+the frontend's hand-rolled SSE parser searched for a bare `"\n\n"` frame
+separator, which never matches a `\r\n\r\n` blank line. Every single browser
+request silently parsed zero events, forever — while `curl` output looked fine
+to a human eye because terminals render `\r\n` and `\n` almost identically.
 
-⚠️ This was diagnosed only with curl. The actual browser network behavior
-(DevTools) was never inspected — that's the key missing data point.
+Fixed in `frontend/lib/api.ts`'s `streamChat()`: normalize `\r\n` → `\n` on the
+buffered text before frame-splitting.
 
-## Stack & hosting
-- Backend: FastAPI + PydanticAI, on **Hugging Face Spaces (Docker)** →
+## How this was found
+Earlier hypotheses (HF/Cloudflare edge gzip-compressing or buffering the SSE
+response for browser requests) were tested directly and **disproven**:
+- `curl`/Python `urllib` with `Accept-Encoding: gzip, br, zstd` (mimicking a
+  browser) still delivered the full incremental stream, no `Content-Encoding`
+  header appeared, and per-chunk arrival timing was identical to the no-gzip case.
+- `curl --http2` with a matching `Origin` header (exact CORS preflight browsers
+  send) also delivered the full stream with correct `access-control-allow-origin`
+  / `access-control-allow-credentials` headers.
+- A raw `fetch()` call executed directly in a real Chromium tab (via the
+  Preview tool, against the actual deployed HF backend) reliably received the
+  full stream too — ruling out network/edge/CORS/HTTP-version issues entirely.
+
+The real symptom only showed up when the **app's own code** (`frontend/app/page.tsx`
++ `frontend/lib/api.ts`) consumed the response. Byte-level instrumentation of
+`response.body.getReader().read()` (wrapping `window.fetch` to log every chunk)
+showed the browser receiving hundreds of bytes of well-formed data per request —
+followed by a clean stream close — yet the app's frame parser never fired a
+single `event`/`data` callback. Dumping the raw byte codes of the first chunk
+confirmed line separators of `13, 10` (`\r\n`), not `10, 10` (`\n\n`):
+```
+event: conversation\r\ndata: {"conversation_id": 110}\r\n\r\nevent...
+```
+`buffer.indexOf("\n\n")` in `parseFrame`'s caller never matches that, so the
+async generator's `while` loop just kept buffering until the reader reported
+`done`, and `send()` in `page.tsx` fell through to its "No response received"
+fallback — matching the exact reported symptom.
+
+(Note: Chrome's Network panel shows `(failed) net::ERR_ABORTED` for **any**
+request whose body is consumed via a manually-drained `ReadableStream` reader —
+including fully successful ones. It's a DevTools cosmetic quirk for
+stream-consumed fetches, not a real signal. Don't use it to diagnose this class
+of bug; use response-body byte inspection instead.)
+
+## The fix
+`frontend/lib/api.ts`, in `streamChat()`:
+```ts
+buffer += decoder.decode(value, { stream: true });
+buffer = buffer.replace(/\r\n/g, "\n"); // <-- added
+let sep: number;
+while ((sep = buffer.indexOf("\n\n")) !== -1) { ... }
+```
+Normalizing on the whole buffer (not just the newly decoded chunk) matters
+because a `\r\n` pair can land split across two separate `read()` calls.
+
+Verified via ~7 real trials in a Chromium browser (Preview tool) against the
+live deployed backend post-fix: all succeeded with live incremental rendering
+(citations, streaming text, clarify flows). Pre-fix, roughly half of naive UI
+trials failed outright with "No response received" (the other half were
+masked by the existing `recoverFromServer()` poll fallback rendering the
+persisted final answer after the live stream silently produced nothing).
+
+## Stack & hosting (unchanged)
+- Backend: FastAPI + PydanticAI, on Hugging Face Spaces (Docker) →
   `https://tanish002-nyayasetu-backend.hf.space`
-- Frontend: Next.js 16 on **Vercel** → `https://nyayasetu-beige.vercel.app`
-- DB: Neon Postgres + pgvector. LLM: Groq (`openai/gpt-oss-120b/20b`).
+- Frontend: Next.js 16 on Vercel → `https://nyayasetu-beige.vercel.app`
+- DB: Neon Postgres + pgvector. LLM: Groq.
 - Repo (public): `https://github.com/Tanish002/nyayasetu`
 
-## SSE protocol (POST /api/chat, streams `text/event-stream`)
-Event types in order: `conversation` → `status`(analyzing) → `status`(searching) →
-`delta`(many, the answer text) → `answer_meta`(citations/grounded/disclaimer) →
-`done`. Also `clarify` / `message` for those turn types, `error` on failure.
-sse-starlette also emits `: ping` keep-alive comments.
-
-## Exact symptom
-- Browser `fetch` to `/api/chat` gets `conversation` + `status`, then the
-  ReadableStream ends (reader `done`) with no `delta`/`answer_meta`.
-- Frontend then shows "No response received" (or, with the recovery poll,
-  "Reconnecting…" then the answer once it's persisted).
-- `curl -N` to the same endpoint receives every event, including all deltas.
-- There is a **~3-5s silent gap** between `status`(searching) and the first
-  `delta` (retrieval + the model's time-to-first-token).
-
-## Relevant code
-- `backend/app/api/chat.py` — SSE endpoint. `EventSourceResponse(event_stream(), ping=3)`.
-- `backend/app/services/chat.py` — `stream_turn()` async generator yielding (event, payload).
-- `backend/app/agents/legal_qa_stream.py` — `stream_answer()` (async; `agent.run_stream()` → `delta`s).
-- `backend/app/main.py` — FastAPI app + CORS (allow_origins from `CORS_ORIGINS` env).
-- `frontend/lib/api.ts` — `streamChat()` reads `res.body.getReader()`, splits SSE frames on `\n\n`.
-- `frontend/app/page.tsx` — `send()` consumes events; `recoverFromServer()` polls the
-  conversation for up to ~40s if the stream yields nothing.
-
-## What was already tried
-- Made streaming truly incremental (was batching all events at the end). ✅ works in curl.
-- `ping=3` keep-alive so the connection isn't silent during the gap. ✅ ping fires (curl).
-- Frontend auto-recovery: poll `GET /api/conversations/{id}` up to ~40s and show the
-  persisted answer if the live stream fails. (Fallback; makes the answer appear but not "live".)
-- None confirmed in a real browser.
-
-## Leading hypotheses (most likely first)
-1. **HF/Cloudflare edge compresses or buffers the SSE for browser requests.**
-   Browsers send `Accept-Encoding: gzip, br`; curl does not. gzip/buffering breaks
-   incremental SSE delivery. This best explains "curl works, browser doesn't."
-2. Proxy idle/response timeout cutting the browser↔edge side (origin pings may not
-   reach the browser through the edge buffer).
-3. HF Spaces may not reliably support long-lived browser SSE.
-
-## Recommended next steps
-1. **Get the missing data:** open the site in Chrome → DevTools → Network → send a
-   message → click the `/api/chat` request. Check:
-   - Response headers: `Content-Encoding`, `X-Accel-Buffering`, `Content-Type`.
-   - The EventStream/Response tab: which events actually arrive, and when.
-   This disambiguates the hypotheses.
-2. **Try anti-buffering/compression headers** on the SSE response in `chat.py`:
-   `Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`, and ensure the
-   response is NOT gzip'd (no compression middleware; consider `Content-Encoding: identity`).
-   Confirm in DevTools that `Content-Encoding` is not gzip.
-3. **If SSE stays unreliable on HF**, switch the transport from SSE to
-   **request + polling**: `POST /api/chat` returns a message id immediately; the
-   backend processes in the background and writes incremental text to the DB (or a
-   store); the frontend polls `GET /api/messages/{id}` for the growing text. This is
-   robust on constrained/proxied hosts and keeps the typewriter UX.
-4. Alternatively host the backend somewhere known-good for SSE (Render/Railway/Fly) —
-   but those effectively need a card; HF was chosen because it's free/no-card.
-
-## How to reproduce
-- Browser: open the Vercel URL, send "Explain Article 21 of the Constitution." →
-  observe blank/no-live-answer.
-- curl (works, for contrast):
-  `curl -sN -X POST https://tanish002-nyayasetu-backend.hf.space/api/chat -H 'Content-Type: application/json' -H 'X-Client-Id: t' -d '{"message":"Explain Article 21 of the Constitution."}'`
+## If a similar issue resurfaces
+Don't reach for compression/buffering headers or a transport rewrite (polling)
+first — verify what bytes the browser's `ReadableStream` reader actually
+receives (wrap `window.fetch`/`getReader` to log chunk contents/lengths) before
+assuming a network-layer cause. `curl -N` output can visually hide `\r\n` vs
+`\n` differences that a strict-substring JS parser cares about.

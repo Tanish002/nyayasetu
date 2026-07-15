@@ -125,6 +125,10 @@ export async function* streamChat(
     const { value, done } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
+    // sse-starlette writes CRLF line endings; normalize to LF so the \n-based
+    // frame/line splitting below works. Done on the whole buffer (not just the
+    // new chunk) since a \r\n pair can land split across two reads.
+    buffer = buffer.replace(/\r\n/g, "\n");
     let sep: number;
     while ((sep = buffer.indexOf("\n\n")) !== -1) {
       const frame = buffer.slice(0, sep);
