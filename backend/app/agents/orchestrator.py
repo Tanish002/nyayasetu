@@ -26,6 +26,7 @@ from pydantic_ai import Agent
 from app.agents.drafting import draft_generate, draft_preflight
 from app.agents.legal_qa import answer_legal_question
 from app.agents.models import fast_model, fast_settings
+from app.agents.smalltalk import smalltalk_reply
 from app.prompts.orchestrator import CLASSIFIER_SYSTEM, build_classifier_prompt
 from app.schemas.agents import FinalAnswer
 from app.schemas.drafting import DraftedDocument
@@ -48,6 +49,8 @@ _STATE_CODES = {
     "rajasthan": "RJ", "telangana": "TG", "andhra pradesh": "AP",
 }
 
+# Fallback used only if the smalltalk model call fails (rate limit / upstream error),
+# so a non-legal turn never breaks — it just degrades to this canned line.
 _SMALLTALK_MSG = (
     "Hello! I'm an AI legal assistant for Indian law. I can explain your legal "
     "rights, research laws and sections, outline procedures (like filing an FIR or "
@@ -141,7 +144,11 @@ def decide(
     do_draft = Intent.DRAFTING in intents
 
     if not do_qa and not do_draft:
-        return TurnDecision(kind="message", intents=plan.intents, message=_SMALLTALK_MSG)
+        try:
+            message = smalltalk_reply(question, history) or _SMALLTALK_MSG
+        except Exception:  # noqa: BLE001 — never fail a turn on the smalltalk reply
+            message = _SMALLTALK_MSG
+        return TurnDecision(kind="message", intents=plan.intents, message=message)
 
     state = plan.jurisdiction_state or known_facts.get("state")
     facts = dict(known_facts)
